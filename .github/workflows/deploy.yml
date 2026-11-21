@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy to azigiflow.demo.kinemcodes.com
+    name: Deploy to aggiflow.demo.kinemcodes.com
     runs-on: [self-hosted, client-demos]
     timeout-minutes: 30
     env:

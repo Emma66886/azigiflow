@@ -130,7 +130,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 Migrations and the demo seed run each time the API starts, and both are idempotent.
 
-The live demo at https://azigiflow.demo.kinemcodes.com (API at https://azigi-be.demo.kinemcodes.com) deploys through `.github/workflows/deploy.yml`. Every push to `main` runs on a self-hosted runner on the VM, as the `client-demos` user. The workflow copies the commit into `/home/client-demos/azigiflow`, rebuilds and restarts the stack, then checks that both services respond. The server's `.env` is never touched by a deploy. The nginx sites in `deploy/nginx/` sit in front of the stack, and certbot manages their certificates.
+The live demo at https://aggiflow.demo.kinemcodes.com (API at https://aggi-be.demo.kinemcodes.com) deploys through `.github/workflows/deploy.yml`. Every push to `main` runs on a self-hosted runner on the VM, as the `client-demos` user. The workflow copies the commit into `/home/client-demos/azigiflow`, rebuilds and restarts the stack, then checks that both services respond. The server's `.env` is never touched by a deploy. The nginx sites in `deploy/nginx/` sit in front of the stack, and certbot manages their certificates.
 
 ## Architecture in brief
 
