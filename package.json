@@ -1,0 +1,29 @@
+{
+  "name": "aggiflow",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI personal concierge and task orchestration backend with a Next.js client.",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=20.9"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"./apps/*\" dev",
+    "dev:backend": "pnpm --filter @aggiflow/api dev",
+    "dev:frontend": "pnpm --filter @aggiflow/web dev",
+    "dev:api": "pnpm --filter @aggiflow/api dev:server",
+    "dev:worker": "pnpm --filter @aggiflow/api dev:worker",
+    "build": "pnpm -r build",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @aggiflow/api test",
+    "db:migrate": "pnpm --filter @aggiflow/api db:migrate",
+    "db:seed": "pnpm --filter @aggiflow/api db:seed",
+    "eval": "pnpm --filter @aggiflow/api eval",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2"
+  }
+}
