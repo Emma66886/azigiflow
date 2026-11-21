@@ -130,6 +130,8 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 Migrations and the demo seed run each time the API starts, and both are idempotent.
 
+The live demo at https://azigiflow.demo.kinemcodes.com (API at https://azigi-be.demo.kinemcodes.com) deploys through `.github/workflows/deploy.yml`. Every push to `main` runs on a self-hosted runner on the VM, as the `client-demos` user. The workflow copies the commit into `/home/client-demos/azigiflow`, rebuilds and restarts the stack, then checks that both services respond. The server's `.env` is never touched by a deploy. The nginx sites in `deploy/nginx/` sit in front of the stack, and certbot manages their certificates.
+
 ## Architecture in brief
 
 A modular monolith in Fastify. Each module under `apps/api/src/modules` owns its routes, service and repository, and other modules reach it only through its `index.ts`; an architecture test fails the build if that rule is broken. Infrastructure adapters (database, queue, model, email, SMS) sit behind small interfaces that are wired together in one composition root, `src/container.ts`.
@@ -177,6 +179,7 @@ apps/
     src/lib/            API client, SSE reader, queries, auth
 docs/                   architecture, API reference, engineering notes, decisions, images
 docker/                 Dockerfiles and database init
+deploy/nginx/           reverse proxy sites for the live demo
 ```
 
 ## Interface design
