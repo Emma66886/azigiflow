@@ -69,7 +69,9 @@ export class OpenAIProvider implements LlmProvider {
               strict: true,
             },
           ],
-          tool_choice: 'auto',
+          // The contract is one call per turn. With 'auto', GPT-6 Luna often answers in prose
+          // alone; 'required' still lets it write the reply before the call.
+          tool_choice: 'required',
           parallel_tool_calls: false,
           reasoning: { effort: this.options.effort },
           max_output_tokens: MAX_OUTPUT_TOKENS,

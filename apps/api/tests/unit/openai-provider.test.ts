@@ -139,6 +139,7 @@ describe('OpenAIProvider', () => {
       instructions: 'You are the planner.',
       store: false,
       stream: true,
+      tool_choice: 'required',
       parallel_tool_calls: false,
       reasoning: { effort: 'low' },
       tools: [{ type: 'function', name: PLAN_TOOL.name, strict: true }],
