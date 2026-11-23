@@ -185,3 +185,64 @@ export async function waitFor<T>(
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 }
+
+export interface EventStreamReader {
+  /** The next event, or null once the server has ended the stream. */
+  next(timeoutMs?: number): Promise<SseEvent | null>;
+  close(): void;
+}
+
+/** Opens a Server-Sent Events stream over real HTTP, which `inject` cannot hold open. */
+export async function openEventStream(
+  baseUrl: string,
+  path: string,
+  token: string,
+): Promise<EventStreamReader> {
+  const controller = new AbortController();
+  const response = await fetch(`${baseUrl}${path}`, {
+    headers: { ...bearer(token), accept: 'text/event-stream' },
+    signal: controller.signal,
+  });
+  if (!response.ok || !response.body) {
+    throw new Error(`event stream failed with ${response.status}: ${await response.text()}`);
+  }
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const pending: SseEvent[] = [];
+  let inflight: ReturnType<typeof reader.read> | null = null;
+  let buffer = '';
+  let ended = false;
+
+  return {
+    async next(timeoutMs = 5_000) {
+      const deadline = Date.now() + timeoutMs;
+      while (pending.length === 0 && !ended) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error(`no event on ${path} within ${timeoutMs}ms`);
+        // A read that loses the race stays in flight so its chunk is not lost.
+        inflight ??= reader.read();
+        let timer: NodeJS.Timeout | undefined;
+        const timeout = new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), remaining);
+        });
+        const chunk = await Promise.race([inflight, timeout]);
+        clearTimeout(timer);
+        if (!chunk) continue;
+        inflight = null;
+        if (chunk.done) {
+          ended = true;
+          break;
+        }
+        buffer += chunk.value;
+        const boundary = buffer.lastIndexOf('\n\n');
+        if (boundary === -1) continue;
+        pending.push(...parseSse(buffer.slice(0, boundary + 2)));
+        buffer = buffer.slice(boundary + 2);
+      }
+      return pending.shift() ?? null;
+    },
+    close() {
+      controller.abort();
+    },
+  };
+}

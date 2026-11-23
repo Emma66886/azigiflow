@@ -60,7 +60,7 @@ export default function HelpPage() {
           {error && <Notice tone="danger">{error.message}</Notice>}
           {sent && (
             <Notice tone="success">
-              Thanks. A concierge will pick this up and you will see updates here.
+              Thanks. A concierge will pick this up. Open your request to message them.
             </Notice>
           )}
           <Button

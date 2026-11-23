@@ -12,6 +12,7 @@ import type {
   GoalCategory,
   HelpRequest,
   HelpRequestDetail,
+  HelpRequestMessage,
   Me,
   Message,
   NotificationChannel,
@@ -41,6 +42,7 @@ export const keys = {
   helpRequests: ['help-requests'] as const,
   helpRequest: (id: string) => ['help-requests', id] as const,
   resources: (filters: Record<string, string | undefined>) => ['resources', filters] as const,
+  staffCaseScope: ['staff-cases'] as const,
   staffCases: (view: string) => ['staff-cases', view] as const,
   staffCase: (id: string) => ['staff-cases', 'detail', id] as const,
   overview: ['ops', 'overview'] as const,
@@ -279,7 +281,6 @@ export const useHelpRequest = (id: string) =>
   useQuery({
     queryKey: keys.helpRequest(id),
     queryFn: () => api<HelpRequestDetail>(`/v1/concierge-cases/${id}`),
-    refetchInterval: 20_000,
   });
 
 export function useRequestHelp() {
@@ -296,6 +297,27 @@ export function useRequestHelp() {
         idempotencyKey: body.idempotencyKey,
       }),
     onSuccess: () => client.invalidateQueries({ queryKey: keys.helpRequests }),
+  });
+}
+
+export function useReplyToConcierge(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { body: string; idempotencyKey: string }) =>
+      api<HelpRequestMessage>(`/v1/concierge-cases/${id}/replies`, {
+        method: 'POST',
+        body: { body: input.body },
+        idempotencyKey: input.idempotencyKey,
+      }),
+    onSuccess: (message) => {
+      client.setQueryData<HelpRequestDetail>(keys.helpRequest(id), (current) =>
+        current && !current.messages.some((entry) => entry.id === message.id)
+          ? { ...current, messages: [...current.messages, message] }
+          : current,
+      );
+      // A reply can also change the status, for example from waiting on the member.
+      return client.invalidateQueries({ queryKey: keys.helpRequests });
+    },
   });
 }
 
@@ -324,7 +346,6 @@ export const useStaffCases = (view: 'queue' | 'mine' | 'all') =>
     queryKey: keys.staffCases(view),
     queryFn: () =>
       api<{ data: StaffCase[] }>(`/v1/concierge/cases?view=${view}`).then((r) => r.data),
-    refetchInterval: 10_000,
   });
 
 export const useStaffCase = (id: string) =>
@@ -338,7 +359,7 @@ export function useStaffCaseMutations(id: string) {
   const refresh = () =>
     Promise.all([
       client.invalidateQueries({ queryKey: keys.staffCase(id) }),
-      client.invalidateQueries({ queryKey: ['staff-cases'] }),
+      client.invalidateQueries({ queryKey: keys.staffCaseScope }),
     ]);
   return {
     update: useMutation({

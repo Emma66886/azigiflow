@@ -1,3 +1,4 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
@@ -17,10 +18,13 @@ import {
   timestamp,
 } from '../../shared/http/schemas.js';
 import { contextOf } from '../../shared/http/request-context.js';
+import { SseStream } from '../../shared/http/sse.js';
 import { messageSchema, toMessageDto } from '../conversations/index.js';
 import type { UsersService } from '../users/index.js';
+import type { CaseChangeFeed } from './case-changes.js';
+import { ACTIVE_CASE_STATUSES } from './case-state.js';
 import type { CaseRecord } from './concierge.repository.js';
-import type { ConciergeService } from './concierge.service.js';
+import type { ConciergeService, MemberThreadEntry } from './concierge.service.js';
 
 const caseCore = {
   id: z.uuid(),
@@ -49,11 +53,25 @@ export const memberCaseSchema = z.object(memberCaseFields).meta({ id: 'HelpReque
 const staffCaseCore = { ...caseCore, summary: z.string() };
 const staffCaseSummarySchema = z.object(staffCaseCore).meta({ id: 'ConciergeCaseSummary' });
 
+const threadEntrySchema = z
+  .object({
+    id: z.uuid(),
+    from: z.enum(['member', 'concierge']),
+    author_name: z
+      .string()
+      .nullable()
+      .describe("The concierge's name; null on the member's own messages"),
+    body: z.string(),
+    created_at: timestamp,
+  })
+  .meta({ id: 'HelpRequestMessage' });
+
 const memberCaseDetailSchema = z
   .object({
     ...memberCaseFields,
     assignee_name: z.string().nullable(),
-    updates: z.array(z.object({ id: z.uuid(), body: z.string(), created_at: timestamp })),
+    can_reply: z.boolean().describe('False once the request is resolved or closed'),
+    messages: z.array(threadEntrySchema).describe('Messages with the concierge, oldest first'),
   })
   .meta({ id: 'HelpRequestDetail' });
 
@@ -114,23 +132,68 @@ export const toMemberCaseDto = (record: CaseRecord): z.infer<typeof memberCaseSc
   your_request: record.source === 'member' ? record.summary : null,
 });
 
+const toThreadEntryDto = (entry: MemberThreadEntry): z.infer<typeof threadEntrySchema> => ({
+  id: entry.note.id,
+  from: entry.from,
+  author_name: entry.authorName,
+  body: entry.note.body,
+  created_at: iso(entry.note.createdAt),
+});
+
 const toStaffCaseCore = (record: CaseRecord) => ({
   ...toCaseCore(record),
   summary: record.summary,
 });
 
+const STREAM_RETRY_MS = 3_000;
+
+const eventStreamDescription = (
+  audience: string,
+) => `Server-Sent Events that announce changes to ${audience}. Events carry ids only; fetch the case to see what changed.
+
+- \`ready\`: the stream is live. Refetch now: any change committed after this event is announced.
+- \`case.changed\`: \`{ "case_id": "..." }\`
+
+The server ends the stream if it can no longer guarantee delivery. Reconnect and refetch when that happens.`;
+
 export interface ConciergeRoutesOptions {
   concierge: ConciergeService;
+  changes: CaseChangeFeed;
   users: UsersService;
 }
 
 export const conciergeRoutes: FastifyPluginAsyncZod<ConciergeRoutesOptions> = async (
   app,
-  { concierge, users },
+  { concierge, changes, users },
 ) => {
   app.addHook('onRequest', app.authenticate);
   const member = app.authorize('member');
   const staff = app.authorize('concierge', 'admin');
+
+  // Event streams stay open indefinitely, so end them before the server waits for open requests.
+  const streams = new Set<SseStream>();
+  app.addHook('preClose', async () => {
+    for (const stream of streams) stream.end();
+  });
+
+  const streamCaseChanges = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { actor } = contextOf(request);
+    let stream: SseStream | null = null;
+    // Subscribing before the stream opens means `ready` is only sent once delivery is guaranteed.
+    const subscription = await changes.subscribe(actor, {
+      onChange: (caseId) => stream?.send('case.changed', { case_id: caseId }),
+      onInterrupted: () => stream?.end(),
+    });
+    const opened = new SseStream(reply);
+    stream = opened;
+    streams.add(opened);
+    opened.onClose(() => {
+      subscription.close();
+      streams.delete(opened);
+    });
+    opened.retryAfter(STREAM_RETRY_MS);
+    opened.send('ready', {});
+  };
 
   app.post(
     '/concierge-cases',
@@ -176,6 +239,20 @@ export const conciergeRoutes: FastifyPluginAsyncZod<ConciergeRoutesOptions> = as
   );
 
   app.get(
+    '/concierge-cases/events',
+    {
+      preHandler: member,
+      schema: {
+        tags: ['Help requests'],
+        summary: "Live updates to the member's help requests",
+        description: eventStreamDescription("the signed-in member's help requests"),
+        response: errorResponses,
+      },
+    },
+    streamCaseChanges,
+  );
+
+  app.get(
     '/concierge-cases/:id',
     {
       preHandler: member,
@@ -191,13 +268,51 @@ export const conciergeRoutes: FastifyPluginAsyncZod<ConciergeRoutesOptions> = as
       return {
         ...toMemberCaseDto(detail.case),
         assignee_name: detail.assigneeName,
-        updates: detail.updates.map((note) => ({
-          id: note.id,
-          body: note.body,
-          created_at: iso(note.createdAt),
-        })),
+        can_reply: ACTIVE_CASE_STATUSES.includes(detail.case.status),
+        messages: detail.thread.map(toThreadEntryDto),
       };
     },
+  );
+
+  app.post(
+    '/concierge-cases/:id/replies',
+    {
+      preHandler: member,
+      schema: {
+        tags: ['Help requests'],
+        summary: 'Reply to your concierge',
+        description:
+          'Adds a message to an open help request. If the concierge was waiting on the member, the request moves back to in progress. Send an Idempotency-Key header to make retries safe; a replayed request returns the original message with status 200.',
+        params: idParams,
+        headers: idempotencyHeaders,
+        body: z.object({ body: z.string().trim().min(1).max(2000) }),
+        response: { 200: threadEntrySchema, 201: threadEntrySchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const result = await concierge.replyAsMember(contextOf(request), request.params.id, {
+        body: request.body.body,
+        idempotencyKey: request.headers['idempotency-key'] ?? null,
+      });
+      if (!result.created) reply.header('idempotent-replayed', 'true');
+      return reply.status(result.created ? 201 : 200).send(toThreadEntryDto(result.entry));
+    },
+  );
+
+  app.get(
+    '/concierge/events',
+    {
+      preHandler: staff,
+      schema: {
+        tags: ['Concierge'],
+        summary: 'Live updates to the queue and your cases',
+        description: eventStreamDescription(
+          'the unclaimed queue and to cases assigned to the signed-in concierge (every case for administrators)',
+        ),
+        response: errorResponses,
+      },
+    },
+    streamCaseChanges,
   );
 
   app.get(

@@ -61,7 +61,11 @@ export const caseNotes = pgTable(
     authorId: uuid('author_id').references(() => users.id, { onDelete: 'set null' }),
     noteType: caseNoteType('note_type').notNull(),
     body: text('body').notNull(),
+    idempotencyKey: text('idempotency_key'),
     createdAt: createdAt(),
   },
-  (t) => [index('case_notes_case_created_idx').on(t.caseId, t.createdAt)],
+  (t) => [
+    index('case_notes_case_created_idx').on(t.caseId, t.createdAt),
+    uniqueIndex('case_notes_idempotency_key').on(t.caseId, t.idempotencyKey),
+  ],
 );

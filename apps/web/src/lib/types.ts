@@ -156,9 +156,19 @@ export interface HelpRequest extends CaseCore {
   your_request: string | null;
 }
 
+export interface HelpRequestMessage {
+  id: string;
+  from: 'member' | 'concierge';
+  /** The concierge's name; null on the member's own messages. */
+  author_name: string | null;
+  body: string;
+  created_at: string;
+}
+
 export interface HelpRequestDetail extends HelpRequest {
   assignee_name: string | null;
-  updates: { id: string; body: string; created_at: string }[];
+  can_reply: boolean;
+  messages: HelpRequestMessage[];
 }
 
 export interface StaffCase extends CaseCore {
@@ -170,7 +180,7 @@ export interface StaffCase extends CaseCore {
 
 export interface CaseNote {
   id: string;
-  type: 'internal' | 'member_update' | 'system';
+  type: 'internal' | 'member_update' | 'member_reply' | 'system';
   body: string;
   author_name: string | null;
   created_at: string;

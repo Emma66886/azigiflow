@@ -36,5 +36,8 @@ export function notificationHandlers(
     'case.member_update': {
       handle: (payload, job) => classify(() => cases.memberUpdate(payload, job)),
     },
+    'case.member_replied': {
+      handle: (payload, job) => classify(() => cases.memberReplied(payload, job)),
+    },
   };
 }

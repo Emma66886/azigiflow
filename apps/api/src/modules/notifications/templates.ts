@@ -67,6 +67,19 @@ export function caseCreatedEmail(input: {
   };
 }
 
+/** Sent to the assigned concierge. Like the inbox email, it leaves out what the member wrote. */
+export function caseReplyEmail(input: { displayName: string; caseId: string; appUrl: string }) {
+  const link = { href: `${input.appUrl}/concierge/cases/${input.caseId}`, label: 'Open the case' };
+  const paragraphs = [
+    `Hello ${firstName(input.displayName)}, a member has replied on a case assigned to you.`,
+  ];
+  return {
+    subject: 'A member replied on your case',
+    text: `${paragraphs.join('\n\n')}\n\n${link.label}: ${link.href}`,
+    html: layout(paragraphs, link),
+  };
+}
+
 export function caseUpdateEmail(input: {
   displayName: string;
   caseId: string;

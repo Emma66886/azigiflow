@@ -66,7 +66,7 @@ export type CaseStatus = (typeof CASE_STATUSES)[number];
 export const CASE_SOURCES = ['member', 'policy'] as const;
 export type CaseSource = (typeof CASE_SOURCES)[number];
 
-export const CASE_NOTE_TYPES = ['internal', 'member_update', 'system'] as const;
+export const CASE_NOTE_TYPES = ['internal', 'member_update', 'member_reply', 'system'] as const;
 export type CaseNoteType = (typeof CASE_NOTE_TYPES)[number];
 
 export const REMINDER_KINDS = ['task_due', 'follow_up'] as const;

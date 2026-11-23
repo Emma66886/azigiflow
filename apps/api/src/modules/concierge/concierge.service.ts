@@ -9,14 +9,26 @@ import {
   type CaseSource,
   type CaseStatus,
 } from '../../shared/domain.js';
-import { conflict, forbidden, notFound, unprocessable } from '../../shared/errors/app-error.js';
+import {
+  AppError,
+  conflict,
+  forbidden,
+  notFound,
+  unprocessable,
+} from '../../shared/errors/app-error.js';
 import type { Metrics } from '../../shared/observability/metrics.js';
 import type { AuditLog } from '../audit/index.js';
 import type { ConversationsService } from '../conversations/index.js';
 import type { ProfilesService } from '../profiles/index.js';
 import type { UsersService } from '../users/index.js';
+import { changeBetween, type CaseChangeFeed } from './case-changes.js';
 import { ACTIVE_CASE_STATUSES, assertCaseTransition } from './case-state.js';
-import type { CasePatch, CaseRecord, ConciergeRepository } from './concierge.repository.js';
+import type {
+  CaseNoteRecord,
+  CasePatch,
+  CaseRecord,
+  ConciergeRepository,
+} from './concierge.repository.js';
 
 export interface EscalationInput {
   memberId: string;
@@ -38,6 +50,15 @@ export interface StaffCaseUpdate {
 
 export type StaffView = 'queue' | 'mine' | 'all';
 
+/** What the member sees: messages between them and their concierge, oldest first. */
+export interface MemberThreadEntry {
+  note: CaseNoteRecord;
+  from: 'member' | 'concierge';
+  authorName: string | null;
+}
+
+const MEMBER_THREAD_TYPES = ['member_update', 'member_reply'] as const;
+
 const CONTEXT_MESSAGE_LIMIT = 6;
 const REASON_LABELS: Record<CaseReason, string> = {
   member_request: 'Member asked for a person',
@@ -57,6 +78,7 @@ export class ConciergeService {
     private readonly outbox: Outbox,
     private readonly audit: AuditLog,
     private readonly metrics: Metrics,
+    private readonly changes: CaseChangeFeed,
   ) {}
 
   /**
@@ -83,11 +105,17 @@ export class ConciergeService {
         executor,
         input.conversationId,
       );
-      if (active)
-        return {
-          case: await this.joinActiveCase(executor, context, active, input),
-          created: false,
-        };
+      if (active) {
+        const joined = await this.joinActiveCase(executor, context, active, input);
+        await this.changes.publish(executor, {
+          caseId: joined.id,
+          memberId: joined.memberId,
+          memberVisible: false,
+          staffIds: joined.assignedTo ? [joined.assignedTo] : [],
+          queue: joined.status === 'open',
+        });
+        return { case: joined, created: false };
+      }
     }
 
     const created = await this.repository.insert(executor, {
@@ -135,6 +163,13 @@ export class ConciergeService {
       idempotencyKey: `case.created:${created.id}`,
       correlationId: context.correlationId,
     });
+    await this.changes.publish(executor, {
+      caseId: created.id,
+      memberId: created.memberId,
+      memberVisible: true,
+      staffIds: [],
+      queue: true,
+    });
     this.metrics.escalations.inc({ reason: created.reason, source: created.source });
     return { case: created, created: true };
   }
@@ -175,9 +210,117 @@ export class ConciergeService {
   async getForMember(context: RequestContext, id: string) {
     const record = await this.repository.findById(this.db, id);
     if (!record || record.memberId !== context.actor.userId) throw notFound('help request');
-    const updates = await this.repository.listNotes(id, ['member_update']);
-    const assignee = record.assignedTo ? await this.users.findById(record.assignedTo) : null;
-    return { case: record, updates, assigneeName: assignee?.displayName ?? null };
+    const notes = await this.repository.listNotes(id, [...MEMBER_THREAD_TYPES]);
+    const people = await this.users.findManyByIds([
+      ...new Set([
+        ...(record.assignedTo ? [record.assignedTo] : []),
+        ...notes.flatMap((note) =>
+          note.noteType === 'member_update' && note.authorId ? [note.authorId] : [],
+        ),
+      ]),
+    ]);
+    const names = new Map(people.map((person) => [person.id, person.displayName]));
+    const thread: MemberThreadEntry[] = notes.map((note) => ({
+      note,
+      from: note.noteType === 'member_reply' ? 'member' : 'concierge',
+      authorName:
+        note.noteType === 'member_reply' || !note.authorId
+          ? null
+          : (names.get(note.authorId) ?? null),
+    }));
+    return {
+      case: record,
+      thread,
+      assigneeName: record.assignedTo ? (names.get(record.assignedTo) ?? null) : null,
+    };
+  }
+
+  /**
+   * Adds the member's reply to their case. Replying while the concierge is
+   * waiting on them moves the case back to in progress. A retried request with
+   * the same Idempotency-Key returns the first reply instead of adding another.
+   */
+  async replyAsMember(
+    context: RequestContext,
+    id: string,
+    input: { body: string; idempotencyKey: string | null },
+  ): Promise<{ entry: MemberThreadEntry; created: boolean }> {
+    const memberId = context.actor.userId;
+    const body = input.body.trim();
+
+    return this.db.transaction(async (tx) => {
+      // The row lock serialises replies to one case, so a concurrent retry
+      // waits and then finds the first attempt's reply below.
+      const record = await this.repository.lockById(tx, id);
+      if (!record || record.memberId !== memberId) throw notFound('help request');
+
+      if (input.idempotencyKey) {
+        const earlier = await this.repository.findNoteByIdempotencyKey(
+          tx,
+          id,
+          input.idempotencyKey,
+        );
+        if (earlier) {
+          if (earlier.body !== body) {
+            throw new AppError(
+              422,
+              'idempotency_key_reused',
+              'This Idempotency-Key was already used for a different message.',
+            );
+          }
+          return { entry: { note: earlier, from: 'member', authorName: null }, created: false };
+        }
+      }
+
+      if (!ACTIVE_CASE_STATUSES.includes(record.status)) {
+        throw conflict(
+          'case_closed',
+          'This request is closed. If you still need help, please start a new request.',
+        );
+      }
+
+      const note = await this.repository.insertNote(tx, {
+        caseId: id,
+        authorId: memberId,
+        noteType: 'member_reply',
+        body,
+        idempotencyKey: input.idempotencyKey,
+      });
+      await this.audit.record(tx, context, {
+        action: 'case.member_replied',
+        resourceType: 'concierge_case',
+        resourceId: id,
+        metadata: { note_id: note.id },
+      });
+
+      if (record.status === 'waiting_on_member') {
+        await this.apply(tx, record, { status: 'in_progress' });
+        await this.audit.record(tx, context, {
+          action: 'case.status_changed',
+          resourceType: 'concierge_case',
+          resourceId: id,
+          metadata: { from: record.status, to: 'in_progress', via: 'member_reply' },
+        });
+      }
+
+      if (record.assignedTo) {
+        await this.outbox.enqueue(tx, {
+          type: 'case.member_replied',
+          payload: { caseId: id, noteId: note.id },
+          idempotencyKey: `case.reply:${note.id}`,
+          correlationId: context.correlationId,
+        });
+      }
+      await this.changes.publish(tx, {
+        caseId: id,
+        memberId,
+        memberVisible: true,
+        staffIds: record.assignedTo ? [record.assignedTo] : [],
+        queue: false,
+      });
+
+      return { entry: { note, from: 'member', authorName: null }, created: true };
+    });
   }
 
   async listForStaff(context: RequestContext, view: StaffView, statuses?: CaseStatus[]) {
@@ -238,8 +381,9 @@ export class ConciergeService {
     const isAdmin = context.actor.role === 'admin';
 
     return this.db.transaction(async (tx) => {
-      let record = await this.repository.findById(tx, id);
-      if (!record) throw notFound('case');
+      const before = await this.repository.findById(tx, id);
+      if (!before) throw notFound('case');
+      let record = before;
 
       if (update.action === 'claim') {
         const claimed = await this.repository.claim(tx, id, actorId);
@@ -323,6 +467,7 @@ export class ConciergeService {
         });
       }
 
+      if (record !== before) await this.changes.publish(tx, changeBetween(before, record));
       return record;
     });
   }
@@ -363,6 +508,13 @@ export class ConciergeService {
         resourceType: 'concierge_case',
         resourceId: id,
         metadata: { note_id: note.id, note_type: noteType },
+      });
+      await this.changes.publish(tx, {
+        caseId: id,
+        memberId: record.memberId,
+        memberVisible: noteType === 'member_update',
+        staffIds: record.assignedTo ? [record.assignedTo] : [],
+        queue: false,
       });
       return note;
     });

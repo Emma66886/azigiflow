@@ -1,5 +1,6 @@
 import type { Queue } from 'bullmq';
 import { createDatabase, type DatabaseHandle } from './infrastructure/database/client.js';
+import { PgListener } from './infrastructure/database/listener.js';
 import {
   ConsoleEmailSender,
   FaultInjectingEmailSender,
@@ -30,7 +31,11 @@ import {
 import { AiRunsRepository, TurnService } from './modules/ai-orchestrator/index.js';
 import { AuditLog } from './modules/audit/index.js';
 import { AuthService, SessionsRepository } from './modules/auth/index.js';
-import { ConciergeRepository, ConciergeService } from './modules/concierge/index.js';
+import {
+  CaseChangeFeed,
+  ConciergeRepository,
+  ConciergeService,
+} from './modules/concierge/index.js';
 import { ConversationsRepository, ConversationsService } from './modules/conversations/index.js';
 import { GoalsRepository, GoalsService } from './modules/goals/index.js';
 import {
@@ -54,6 +59,8 @@ export interface Infrastructure {
   config: AppConfig;
   logger: Logger;
   database: DatabaseHandle;
+  /** Dedicated LISTEN connection for live updates; opens on first use. */
+  listener: PgListener;
   /** Fail-fast client for request-path features (rate limiting, fault injection). */
   redis: Redis;
   queue: Queue;
@@ -104,6 +111,7 @@ export function createInfrastructure(
   overrides: InfrastructureOverrides = {},
 ): Infrastructure {
   const database = createDatabase(config.database.url, config.database.poolSize);
+  const listener = new PgListener(config.database.url, logger);
   const redis = createRedis(config.redis.url, 'request');
   const queueConnection = createRedis(config.redis.url, 'queue');
   const queue = createEventQueue(queueConnection, config.redis.queuePrefix);
@@ -132,6 +140,7 @@ export function createInfrastructure(
     config,
     logger,
     database,
+    listener,
     redis,
     queue,
     metrics,
@@ -141,7 +150,7 @@ export function createInfrastructure(
     sms: faults.enabled ? new FaultInjectingSmsSender(baseSms, faults) : baseSms,
     async close() {
       await queue.close();
-      await Promise.allSettled([redis.quit(), queueConnection.quit()]);
+      await Promise.allSettled([redis.quit(), queueConnection.quit(), listener.close()]);
       await database.close();
     },
   };
@@ -173,6 +182,7 @@ export function createModules(infra: Infrastructure) {
   const goals = new GoalsService(db, new GoalsRepository(db));
   const tasks = new TasksService(db, new TasksRepository(db), goals, profiles, outbox, audit);
   const resources = new ResourcesService(db);
+  const caseChanges = new CaseChangeFeed(infra.listener);
   const concierge = new ConciergeService(
     db,
     new ConciergeRepository(db),
@@ -182,6 +192,7 @@ export function createModules(infra: Infrastructure) {
     outbox,
     audit,
     metrics,
+    caseChanges,
   );
   const reminders = new RemindersService(
     db,
@@ -194,10 +205,14 @@ export function createModules(infra: Infrastructure) {
     metrics,
     config.email.webAppUrl,
   );
-  const caseNotifications = new CaseNotifications(concierge, profiles, infra.email, metrics, {
-    conciergeInbox: config.email.conciergeInbox,
-    appUrl: config.email.webAppUrl,
-  });
+  const caseNotifications = new CaseNotifications(
+    concierge,
+    profiles,
+    users,
+    infra.email,
+    metrics,
+    { conciergeInbox: config.email.conciergeInbox, appUrl: config.email.webAppUrl },
+  );
 
   const aiRuns = new AiRunsRepository(db);
   const turns = new TurnService({
@@ -255,6 +270,7 @@ export function createModules(infra: Infrastructure) {
     tasks,
     resources,
     concierge,
+    caseChanges,
     reminders,
     turns,
     operations,

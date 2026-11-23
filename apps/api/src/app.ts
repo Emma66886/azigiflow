@@ -31,7 +31,14 @@ import { errorHandler } from './shared/errors/error-handler.js';
 import { healthRoutes } from './shared/observability/health.routes.js';
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{8,64}$/;
-const UNMEASURED_ROUTES = new Set(['/metrics', '/health/live', '/health/ready']);
+/** Event streams stay open for minutes, so their duration would distort request latency. */
+const UNMEASURED_ROUTES = new Set([
+  '/metrics',
+  '/health/live',
+  '/health/ready',
+  '/v1/concierge-cases/events',
+  '/v1/concierge/events',
+]);
 /** Assistant turns wait on the model; the CRUD latency target excludes them. */
 const MODEL_BOUND_ROUTE = '/v1/conversations/:id/messages';
 
@@ -150,7 +157,11 @@ export async function buildApp({ infra, modules }: AppOptions): Promise<FastifyI
       await v1.register(tasksRoutes, { tasks: modules.tasks });
       await v1.register(remindersRoutes, { reminders: modules.reminders });
       await v1.register(resourcesRoutes, { resources: modules.resources, goals: modules.goals });
-      await v1.register(conciergeRoutes, { concierge: modules.concierge, users: modules.users });
+      await v1.register(conciergeRoutes, {
+        concierge: modules.concierge,
+        changes: modules.caseChanges,
+        users: modules.users,
+      });
       await v1.register(auditRoutes, { audit: modules.audit });
       await v1.register(usersRoutes, { users: modules.users });
       await v1.register(operationsRoutes, { operations: modules.operations });

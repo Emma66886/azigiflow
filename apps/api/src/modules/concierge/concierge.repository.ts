@@ -55,6 +55,15 @@ export class ConciergeRepository {
     return row ?? null;
   }
 
+  async lockById(executor: Executor, id: string): Promise<CaseRecord | null> {
+    const [row] = await executor
+      .select()
+      .from(conciergeCases)
+      .where(eq(conciergeCases.id, id))
+      .for('update');
+    return row ?? null;
+  }
+
   async findByIdempotencyKey(
     executor: Executor,
     memberId: string,
@@ -170,7 +179,13 @@ export class ConciergeRepository {
 
   async insertNote(
     executor: Executor,
-    note: { caseId: string; authorId: string | null; noteType: CaseNoteType; body: string },
+    note: {
+      caseId: string;
+      authorId: string | null;
+      noteType: CaseNoteType;
+      body: string;
+      idempotencyKey?: string | null;
+    },
   ): Promise<CaseNoteRecord> {
     const [row] = await executor.insert(caseNotes).values(note).returning();
     return row!;
@@ -187,6 +202,18 @@ export class ConciergeRepository {
         ),
       )
       .orderBy(asc(caseNotes.createdAt));
+  }
+
+  async findNoteByIdempotencyKey(
+    executor: Executor,
+    caseId: string,
+    key: string,
+  ): Promise<CaseNoteRecord | null> {
+    const [row] = await executor
+      .select()
+      .from(caseNotes)
+      .where(and(eq(caseNotes.caseId, caseId), eq(caseNotes.idempotencyKey, key)));
+    return row ?? null;
   }
 
   async findNote(noteId: string): Promise<CaseNoteRecord | null> {

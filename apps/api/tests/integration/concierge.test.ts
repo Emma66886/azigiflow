@@ -155,9 +155,17 @@ describe('concierge workflow', () => {
       url: `/v1/concierge-cases/${created.id}`,
       headers: bearer(member.token),
     });
-    expect(memberView.json()).toMatchObject({ status: 'in_progress', assignee_name: 'Sam Rivera' });
-    expect(memberView.json().updates.map((update: { body: string }) => update.body)).toEqual([
-      'Hi Pat, I have found two local handymen and will call you tomorrow.',
+    expect(memberView.json()).toMatchObject({
+      status: 'in_progress',
+      assignee_name: 'Sam Rivera',
+      can_reply: true,
+    });
+    expect(memberView.json().messages).toEqual([
+      expect.objectContaining({
+        from: 'concierge',
+        author_name: 'Sam Rivera',
+        body: 'Hi Pat, I have found two local handymen and will call you tomorrow.',
+      }),
     ]);
 
     const updates = await harness.infra.database.db
@@ -209,5 +217,137 @@ describe('concierge workflow', () => {
     expect(assigned.json().status).toBe('assigned');
     const byConcierge = await patch(sam, created.id, { assignee_id: leeAccount.id });
     expect(byConcierge.statusCode).toBe(403);
+  });
+});
+
+const reply = (token: string, id: string, body: string, idempotencyKey?: string) =>
+  harness.app.inject({
+    method: 'POST',
+    url: `/v1/concierge-cases/${id}/replies`,
+    headers: { ...bearer(token), ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}) },
+    payload: { body },
+  });
+
+const staffView = (token: string, id: string) =>
+  harness.app.inject({ method: 'GET', url: `/v1/concierge/cases/${id}`, headers: bearer(token) });
+
+describe('member replies', () => {
+  it('lets the member answer their concierge in one thread', async () => {
+    const created = await openCase();
+    await patch(sam, created.id, { action: 'claim' });
+    await harness.app.inject({
+      method: 'POST',
+      url: `/v1/concierge/cases/${created.id}/notes`,
+      headers: bearer(sam),
+      payload: { type: 'member_update', body: 'Which day works best for a visit?' },
+    });
+
+    const response = await reply(member.token, created.id, '  Thursday morning, please.  ');
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({
+      from: 'member',
+      author_name: null,
+      body: 'Thursday morning, please.',
+    });
+
+    const memberView = await harness.app.inject({
+      method: 'GET',
+      url: `/v1/concierge-cases/${created.id}`,
+      headers: bearer(member.token),
+    });
+    expect(
+      memberView
+        .json()
+        .messages.map((entry: { from: string; body: string }) => [entry.from, entry.body]),
+    ).toEqual([
+      ['concierge', 'Which day works best for a visit?'],
+      ['member', 'Thursday morning, please.'],
+    ]);
+
+    const detail = await staffView(sam, created.id);
+    expect(detail.json().notes.at(-1)).toMatchObject({
+      type: 'member_reply',
+      author_name: 'Pat Example',
+      body: 'Thursday morning, please.',
+    });
+
+    const notifications = await harness.infra.database.db
+      .select()
+      .from(outboxEvents)
+      .where(eq(outboxEvents.eventType, 'case.member_replied'));
+    expect(notifications).toHaveLength(1);
+  });
+
+  it('moves a case that was waiting on the member back to in progress', async () => {
+    const created = await openCase();
+    await patch(sam, created.id, { action: 'claim' });
+    await patch(sam, created.id, { status: 'in_progress' });
+    await patch(sam, created.id, { status: 'waiting_on_member' });
+
+    await reply(member.token, created.id, 'Sorry for the delay, the landlord said yes.');
+
+    const detail = await staffView(sam, created.id);
+    expect(detail.json().status).toBe('in_progress');
+  });
+
+  it('keeps replies on an unclaimed case from concierges who have not claimed it', async () => {
+    const created = await openCase();
+    await reply(member.token, created.id, 'I can also send photos of the bathroom.');
+
+    const preview = await staffView(lee, created.id);
+    expect(preview.json().notes.map((note: { type: string }) => note.type)).toEqual(['system']);
+    const notifications = await harness.infra.database.db
+      .select()
+      .from(outboxEvents)
+      .where(eq(outboxEvents.eventType, 'case.member_replied'));
+    expect(notifications).toHaveLength(0);
+  });
+
+  it('stores a retried reply once and rejects a reused key with a different message', async () => {
+    const created = await openCase();
+    const first = await reply(member.token, created.id, 'Mornings are best.', 'reply-key-0001');
+    const retry = await reply(member.token, created.id, 'Mornings are best.', 'reply-key-0001');
+    expect(first.statusCode).toBe(201);
+    expect(retry.statusCode).toBe(200);
+    expect(retry.headers['idempotent-replayed']).toBe('true');
+    expect(retry.json().id).toBe(first.json().id);
+
+    const reused = await reply(member.token, created.id, 'Evenings are best.', 'reply-key-0001');
+    expect(reused.statusCode).toBe(422);
+    expect(reused.json().error.code).toBe('idempotency_key_reused');
+  });
+
+  it('refuses replies to closed requests and from other members', async () => {
+    const created = await openCase();
+    const other = await registerMember(harness.app, 'Someone Else');
+    const intruder = await reply(other.token, created.id, 'Hello?');
+    expect(intruder.statusCode).toBe(404);
+
+    await patch(sam, created.id, { action: 'claim' });
+    await patch(sam, created.id, { status: 'resolved' });
+    const closed = await reply(member.token, created.id, 'One more thing.');
+    expect(closed.statusCode).toBe(409);
+    expect(closed.json().error.code).toBe('case_closed');
+
+    const memberView = await harness.app.inject({
+      method: 'GET',
+      url: `/v1/concierge-cases/${created.id}`,
+      headers: bearer(member.token),
+    });
+    expect(memberView.json().can_reply).toBe(false);
+  });
+
+  it('lets concierges, not members, open the staff event stream', async () => {
+    const asMember = await harness.app.inject({
+      method: 'GET',
+      url: '/v1/concierge/events',
+      headers: bearer(member.token),
+    });
+    expect(asMember.statusCode).toBe(403);
+    const anonymous = await harness.app.inject({
+      method: 'GET',
+      url: '/v1/concierge-cases/events',
+    });
+    expect(anonymous.statusCode).toBe(401);
   });
 });

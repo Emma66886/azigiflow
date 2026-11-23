@@ -57,10 +57,12 @@ Cases come from two places, a member asking for help and a policy decision durin
 - **One active case per conversation**, enforced by a partial unique index. A second escalation in the same conversation links the new message to the open case, adds a system note and raises the priority if needed, instead of creating a duplicate that two concierges might both work on.
 - **Claiming is atomic.** `UPDATE ... WHERE status = 'open' AND assigned_to IS NULL`, so of two concierges clicking at once, exactly one wins and the other gets `409`.
 - **Least privilege for context.** In the queue, a concierge sees the summary, reason and priority. The linked messages appear only once the case is assigned to them. Member data on a case is limited to the display name and time zone.
-- **Members and staff see different things.** Staff read a working summary ("Possible crisis language detected..."). Members see a plain title ("Our team has been asked to contact you urgently"), their own words if they wrote the request, and only the notes marked as updates for them.
+- **Members and staff see different things.** Staff read a working summary ("Possible crisis language detected..."). Members see a plain title ("Our team has been asked to contact you urgently"), their own words if they wrote the request, and the messages between them and their concierge, never internal or system notes.
+- **The member can answer.** A reply joins the same thread the concierge writes to. It takes an `Idempotency-Key`, so a send retried after a dropped connection is stored once, and the case row is locked while replying so two concurrent retries cannot both insert. Replying while the case is _waiting on member_ moves it back to _in progress_. The assigned concierge is emailed, without the member's words, as with the inbox email. Replies to a resolved or closed case get `409 case_closed`. Replies are member content, so a concierge who has not claimed the case does not see them.
+- **Changes are pushed, not polled.** Every case write also queues a `pg_notify` in its transaction. The API relays it over Server-Sent Events to the member and the concierges it concerns, carrying ids only, and the browser refetches. See [Architecture](architecture.md#live-case-updates) and [ADR 0007](decisions/0007-live-case-updates.md).
 - **Status changes are a state machine,** and every change, claim, release, priority change and note is audited. The first member-facing response sets `first_response_at`, which feeds the median response time on the operator console.
 
-_Code:_ `modules/concierge/*`, `notifications/case-notifications.ts`. _Tests:_ `concierge.test.ts`, `demo-journey.test.ts`.
+_Code:_ `modules/concierge/*`, `infrastructure/database/listener.ts`, `notifications/case-notifications.ts`. _Tests:_ `concierge.test.ts`, `case-live-updates.test.ts`, `case-changes.test.ts`, `demo-journey.test.ts`.
 
 ## 5. Privacy
 

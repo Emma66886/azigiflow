@@ -16,8 +16,8 @@ Each module owns its HTTP routes, a service holding the business rules, and a re
 | `goals`           | Goals; progress is read through an injected interface                          |                                                                    |
 | `tasks`           | Task lifecycle state machine, completion events                                | goals, profiles, audit                                             |
 | `resources`       | Seeded local listings and recommendations                                      | goals (routes only)                                                |
-| `concierge`       | Escalation, case lifecycle, notes, staff and member views                      | conversations, profiles, users, audit                              |
-| `notifications`   | Reminders, delivery handlers, case emails, SMS webhook                         | tasks, profiles, concierge, audit                                  |
+| `concierge`       | Escalation, case lifecycle, notes and member replies, live case updates        | conversations, profiles, users, audit                              |
+| `notifications`   | Reminders, delivery handlers, case emails, SMS webhook                         | tasks, profiles, users, concierge, audit                           |
 | `ai-orchestrator` | Safety screen, context, model call, proposal policy, turn persistence          | conversations, profiles, goals, tasks, concierge, resources, audit |
 | `operations`      | Overview metrics, outbox management, faults, evaluations                       | ai-orchestrator, concierge, notifications, audit                   |
 | `privacy`         | Member data export                                                             | most modules (read only)                                           |
@@ -89,12 +89,42 @@ sequenceDiagram
 
 Events are published when they become due (`available_at <= now()`), so scheduled reminders do not live in Redis as delayed jobs. Losing Redis loses nothing: a sweeper returns stale claims to `pending`, and publishing again is harmless because the job id is the event id.
 
-| Event                | Raised by                            | Handler                                          |
-| -------------------- | ------------------------------------ | ------------------------------------------------ |
-| `reminder.due`       | scheduling a reminder or a follow-up | send through email or SMS, record delivery state |
-| `task.completed`     | completing a task                    | cancel due-date reminders, book any follow-up    |
-| `case.created`       | escalation                           | notify the concierge inbox (no member content)   |
-| `case.member_update` | status change or member-visible note | email the member if they have opted in           |
+| Event                 | Raised by                            | Handler                                          |
+| --------------------- | ------------------------------------ | ------------------------------------------------ |
+| `reminder.due`        | scheduling a reminder or a follow-up | send through email or SMS, record delivery state |
+| `task.completed`      | completing a task                    | cancel due-date reminders, book any follow-up    |
+| `case.created`        | escalation                           | notify the concierge inbox (no member content)   |
+| `case.member_update`  | status change or member-visible note | email the member if they have opted in           |
+| `case.member_replied` | member reply on an assigned case     | email the assigned concierge (no member content) |
+
+## Live case updates
+
+Members and concierges see case changes without reloading. Each API process holds one dedicated Postgres connection that `LISTEN`s on `concierge_case_changes`, and each open browser holds a Server-Sent Events stream.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant B as Browser (EventSource)
+  participant A as API process
+  participant DB as Postgres
+  B->>A: GET /v1/concierge-cases/events
+  A->>DB: LISTEN concierge_case_changes (shared per process)
+  A-->>B: ready
+  B->>A: refetch the help requests on screen
+  Note over A,DB: another request, for example a concierge sending a message
+  A->>DB: one transaction: note, audit event, outbox event, pg_notify
+  DB-->>A: notification, delivered only on commit
+  A->>A: filter for this viewer
+  A-->>B: case.changed { case_id }
+  B->>A: refetch through the normal endpoint
+```
+
+- `pg_notify` runs inside the transaction that makes the change, so a change that rolls back is never announced, and notifications arrive in commit order.
+- A notification carries ids and an audience: the member (unless the change was staff-only, such as an internal note), the concierges involved, and whether the unclaimed queue changed. Each stream drops what its viewer should not hear about.
+- Streams carry ids only. Clients refetch through the ordinary endpoints, so access rules live in one place and the stream is never a second path to case content.
+- `ready` is sent only once `LISTEN` is active, and clients refetch on `ready`. Together these mean nothing committed around the time of a (re)connect is missed.
+- If the `LISTEN` connection drops, every stream is ended. Browsers reconnect, which reopens the connection, and refetch on `ready`.
+- Several API processes each hold their own connection and Postgres notifies all of them. Redis is not involved.
 
 ## Data model
 
@@ -127,6 +157,7 @@ Constraints that carry business rules, rather than leaving them to application c
 | `ai_runs (trigger_message_id) where status = 'running'` unique    | One turn in flight per message          |
 | `concierge_cases (conversation_id) where status is active` unique | One active case per conversation        |
 | `concierge_cases (member_id, idempotency_key)` unique             | A retried help request opens one case   |
+| `case_notes (case_id, idempotency_key)` unique                    | A retried member reply is stored once   |
 | `reminders (member_id, idempotency_key)` unique                   | A retried schedule creates one reminder |
 | `outbox_events (idempotency_key)` unique                          | Each intent becomes one job             |
 | `webhook_receipts (provider, event_id)` unique                    | Each provider receipt is applied once   |

@@ -145,15 +145,32 @@ describe('demo journey', () => {
     });
     expect(memberView.json()).toMatchObject({ status: 'in_progress', assignee_name: 'Sam Rivera' });
 
+    // 8. Rosa answers in the same thread, and Sam is emailed that she replied.
+    const answer = await harness.app.inject({
+      method: 'POST',
+      url: `/v1/concierge-cases/${caseId}/replies`,
+      headers: { ...bearer(rosa), 'idempotency-key': 'demo-journey-reply-1' },
+      payload: { body: 'This afternoon works. Please call my mobile.' },
+    });
+    expect(answer.statusCode).toBe(201);
+
     const emails = await waitFor(async () => {
       const subjects = harness.email.sent.map((message) => message.subject);
-      return subjects.filter((subject) => subject === 'An update on your help request').length === 2
-        ? subjects
+      const updates = subjects.filter((subject) => subject === 'An update on your help request');
+      return updates.length === 2 && subjects.includes('A member replied on your case')
+        ? harness.email.sent
         : null;
     });
-    expect(emails).toContain('New normal case in the concierge queue');
+    expect(emails.map((message) => message.subject)).toContain(
+      'New normal case in the concierge queue',
+    );
+    const replyEmail = emails.find(
+      (message) => message.subject === 'A member replied on your case',
+    );
+    expect(replyEmail?.to).toBe('sam@example.com');
+    expect(replyEmail?.text).not.toContain('call my mobile');
 
-    // 8. The injected provider failure was retried and shows up in metrics and the overview.
+    // 9. The injected provider failure was retried and shows up in metrics and the overview.
     const metrics = await harness.app.inject({ method: 'GET', url: '/metrics' });
     expect(metrics.body).toMatch(
       /aggiflow_llm_requests_total\{[^}]*outcome="unavailable"[^}]*\} 1/,

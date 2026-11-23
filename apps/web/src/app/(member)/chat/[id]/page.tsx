@@ -15,6 +15,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { BrandMark } from '@/components/brand';
+import { STATUS_COPY } from '@/components/member/case-progress';
 import { GoalPin } from '@/components/member/goal-pin';
 import { MessageText } from '@/components/member/message-text';
 import { ResourcePin } from '@/components/member/resource-pin';
@@ -302,11 +303,7 @@ function ChatView() {
                 {humanize(item.status)}
               </Badge>
             </div>
-            <p className="mt-2 text-[0.95rem] text-ink-soft">
-              {item.status === 'open'
-                ? 'A member of the team will pick this up soon.'
-                : 'Your concierge is on it.'}
-            </p>
+            <p className="mt-2 text-[0.95rem] text-ink-soft">{STATUS_COPY[item.status]}</p>
           </Link>
         ))}
 

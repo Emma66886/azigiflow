@@ -4,6 +4,8 @@ import { Inbox, LayoutDashboard } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { RequireRole } from '@/lib/auth';
+import { LiveUpdates } from '@/lib/live';
+import { keys } from '@/lib/queries';
 import type { UserRole } from '@/lib/types';
 
 const STAFF_ROLES: UserRole[] = ['concierge', 'admin'];
@@ -23,6 +25,7 @@ export default function ConciergeLayout({ children }: { children: ReactNode }) {
               : []
           }
         >
+          <LiveUpdates path="/v1/concierge/events" scope={keys.staffCaseScope} />
           {children}
         </DashboardShell>
       )}

@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowLeft, Clock, EyeOff, Hand, Lock, Send } from 'lucide-react';
+import { ArrowLeft, Clock, EyeOff, Hand, Lock, Reply, Send } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
@@ -231,36 +231,46 @@ function Notes({
   return (
     <section className="pin flex flex-col p-6">
       <h2 className="font-display text-xl font-semibold">Activity</h2>
-      <ol className="mt-4 flex-1 space-y-3">
-        {data.notes.map((note) => (
-          <li
-            key={note.id}
-            className={cn(
-              'rounded-2xl p-4',
-              note.type === 'system' && 'bg-sunken/60 text-ink-soft',
-              note.type === 'internal' && 'border border-dashed border-line',
-              note.type === 'member_update' && 'bg-info-soft',
-            )}
-          >
-            <p className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-ink-faint">
-              {note.type === 'internal' && <EyeOff className="h-3.5 w-3.5" aria-hidden />}
-              {note.type === 'member_update' && <Send className="h-3.5 w-3.5" aria-hidden />}
-              {note.type === 'system' ? 'System' : note.author_name}
-              {note.type === 'internal' && ' · internal note'}
-              {note.type === 'member_update' && ' · sent to member'}
-              <span className="ml-auto font-normal">{formatDateTime(note.created_at)}</span>
-            </p>
-            <p className="whitespace-pre-line text-[0.95rem]">{note.body}</p>
-          </li>
-        ))}
-      </ol>
+      <div role="log" aria-live="polite" aria-label="Case activity" className="mt-4 flex-1">
+        <ol className="space-y-3">
+          {data.notes.map((note) => (
+            <li
+              key={note.id}
+              className={cn(
+                'rounded-2xl p-4',
+                note.type === 'system' && 'bg-sunken/60 text-ink-soft',
+                note.type === 'internal' && 'border border-dashed border-line',
+                note.type === 'member_update' && 'bg-info-soft',
+                note.type === 'member_reply' && 'bg-ink text-white',
+              )}
+            >
+              <p
+                className={cn(
+                  'mb-1 flex items-center gap-1.5 text-xs font-semibold',
+                  note.type === 'member_reply' ? 'text-white/60' : 'text-ink-faint',
+                )}
+              >
+                {note.type === 'internal' && <EyeOff className="h-3.5 w-3.5" aria-hidden />}
+                {note.type === 'member_update' && <Send className="h-3.5 w-3.5" aria-hidden />}
+                {note.type === 'member_reply' && <Reply className="h-3.5 w-3.5" aria-hidden />}
+                {note.type === 'system' ? 'System' : note.author_name}
+                {note.type === 'internal' && ' · internal note'}
+                {note.type === 'member_update' && ' · sent to member'}
+                {note.type === 'member_reply' && ' · from the member'}
+                <span className="ml-auto font-normal">{formatDateTime(note.created_at)}</span>
+              </p>
+              <p className="whitespace-pre-line text-[0.95rem]">{note.body}</p>
+            </li>
+          ))}
+        </ol>
+      </div>
 
       {canWrite ? (
         <form onSubmit={submit} className="mt-5 space-y-3 border-t border-line pt-5">
           <div role="radiogroup" aria-label="Note type" className="flex gap-2">
             {(
               [
-                ['member_update', 'Update for the member'],
+                ['member_update', 'Message to member'],
                 ['internal', 'Internal note'],
               ] as const
             ).map(([value, label]) => (
@@ -289,13 +299,13 @@ function Notes({
             onChange={(event) => setBody(event.target.value)}
             placeholder={
               type === 'member_update'
-                ? 'The member will see this and get an email.'
+                ? 'The member sees this straight away, and by email if they have it turned on.'
                 : 'Only staff can see this.'
             }
           />
           <div className="flex justify-end">
             <Button type="submit" loading={pending} disabled={!body.trim()}>
-              {type === 'member_update' ? 'Send update' : 'Save note'}
+              {type === 'member_update' ? 'Send to member' : 'Save note'}
             </Button>
           </div>
         </form>

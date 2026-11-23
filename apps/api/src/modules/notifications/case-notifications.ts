@@ -5,7 +5,8 @@ import type { CaseReason } from '../../shared/domain.js';
 import type { Metrics } from '../../shared/observability/metrics.js';
 import type { ConciergeService } from '../concierge/index.js';
 import type { ProfilesService } from '../profiles/index.js';
-import { caseCreatedEmail, caseUpdateEmail } from './templates.js';
+import type { UsersService } from '../users/index.js';
+import { caseCreatedEmail, caseReplyEmail, caseUpdateEmail } from './templates.js';
 
 const REASON_LABELS: Record<CaseReason, string> = {
   member_request: 'the member asked to speak with a person',
@@ -33,6 +34,7 @@ export class CaseNotifications {
   constructor(
     private readonly concierge: ConciergeService,
     private readonly profiles: ProfilesService,
+    private readonly users: UsersService,
     private readonly email: EmailSender,
     private readonly metrics: Metrics,
     private readonly settings: CaseNotificationSettings,
@@ -73,6 +75,27 @@ export class CaseNotifications {
         caseId: record.id,
         statusLabel: STATUS_LABELS[payload.status] ?? payload.status,
         update: note?.body ?? null,
+        appUrl: this.settings.appUrl,
+      }),
+    });
+    this.metrics.deliveries.inc({ channel: 'email', outcome: 'sent' });
+  }
+
+  /** Tells the assigned concierge a member replied. Like the inbox email, it carries no member content. */
+  async memberReplied(payload: OutboxEventMap['case.member_replied'], job: JobContext) {
+    const record = await this.concierge.findById(payload.caseId);
+    const assignee = record?.assignedTo ? await this.users.findById(record.assignedTo) : null;
+    if (!record || !assignee || assignee.status !== 'active') {
+      job.logger.info({ caseId: payload.caseId }, 'no active assignee, reply notification skipped');
+      return;
+    }
+
+    await this.email.send({
+      to: assignee.email,
+      messageId: `<case-reply-${payload.noteId}@aggiflow.local>`,
+      ...caseReplyEmail({
+        displayName: assignee.displayName,
+        caseId: record.id,
         appUrl: this.settings.appUrl,
       }),
     });
